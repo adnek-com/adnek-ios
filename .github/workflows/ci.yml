@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version && xcodebuild -version
+      - name: swift test (macOS)
+        run: swift test
+      - name: iOS simulator, iOS device and Mac Catalyst
+        run: |
+          set -euo pipefail
+          # Single-product packages get a scheme named after the product, others "<package>-Package".
+          xcodebuild -list > "$RUNNER_TEMP/schemes.txt"
+          if grep -q 'Adnek-Package' "$RUNNER_TEMP/schemes.txt"; then SCHEME=Adnek-Package; else SCHEME=Adnek; fi
+          xcrun simctl list devices available > "$RUNNER_TEMP/devices.txt"
+          SIM=$(grep -m1 -E '^ +iPhone' "$RUNNER_TEMP/devices.txt" | grep -oE '[0-9A-F-]{36}')
+          echo "scheme $SCHEME, simulator $SIM"
+          xcodebuild test -scheme "$SCHEME" -destination "id=$SIM" -quiet
+          # Generic destinations build every architecture (arm64 device; arm64 and x86_64 simulator).
+          xcodebuild build -scheme "$SCHEME" -destination 'generic/platform=iOS' -quiet
+          xcodebuild build -scheme "$SCHEME" -destination 'generic/platform=iOS Simulator' -quiet
+          xcodebuild build -scheme "$SCHEME" -destination 'platform=macOS,variant=Mac Catalyst' -quiet
+
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
