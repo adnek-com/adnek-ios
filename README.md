@@ -164,6 +164,10 @@ Limits, by design or by what an in-process reporter can do:
   image names until symbol upload exists).
 - On macOS, AppKit catches exceptions on the main thread itself (logs them, keeps running) unless the app sets
   `NSApplicationCrashOnExceptions` to `YES` in its user defaults.
+- A stack overflow is reported on the main thread only (the handler needs an alternate signal stack, which is set
+  up for the thread that calls `start`); on other threads it ends the process unreported.
+- A crash is sent with the app version of the crashed launch. One more than 24 hours old when the app is next
+  launched (older events are rejected) is sent as of that launch, with the crash time in the `crashed_at` property.
 - Out-of-memory kills, watchdog terminations and `SIGKILL` cannot be caught. A debugger catches crashes first, so
   test crash capture without Xcode attached.
 - In cookieless mode the crash is sent with the next launch's visitor id (the per-launch id is never stored), so it
@@ -180,13 +184,14 @@ needs no consent banner (check with your privacy counsel).
 
 ```swift
 Adnek.setConsent(true)      // user agreed: a random install id is stored and sent with `consent: true`
-Adnek.setConsent(false)     // withdrawn: the install id is deleted; queued events are sent without it
+Adnek.setConsent(false)     // withdrawn: the install id is deleted, queued events are rewritten without it
 Adnek.setOptOut(true)       // nothing is tracked or sent, the queue is deleted; persisted
 Adnek.setUserID("customer-4711") // sent only with consent; adnek stores a keyed hash, never the id
 ```
 
-Call `setUserID` after sign-in (and at launch when signed in) and `setUserID(nil)` after sign-out; it is held in
-memory only. The SDK never reads the advertising id (IDFA), the vendor id (IDFV), the IP address (the server
+Call `setUserID` after sign-in (and at launch when signed in) and `setUserID(nil)` after sign-out. It is not
+stored by itself; with consent it is stored with queued events until they are sent (withdrawing consent removes it
+from the queue). The SDK never reads the advertising id (IDFA), the vendor id (IDFV), the IP address (the server
 anonymises it) or any other device identifier.
 
 ### What is stored on the device
@@ -196,9 +201,9 @@ authentication" (readable in the background after the first unlock):
 
 | File | Content | When |
 |---|---|---|
-| `queue.json` | Events not sent yet (at most 1000 and 2 MB; older than 24 h dropped) | until sent |
+| `queue.json` | Events not sent yet (at most 1000 and 2 MB; older than 24 h dropped); with consent their install id and user id | until sent |
 | `state.json` | App version of the last launch (install/update detection), opt-out flag, install id | always; the install id only with consent |
-| `crash.txt` | Type, time and stack of a crash | after a crash, until the next launch |
+| `crash.txt` | Type, time, app version and stack of a crash | after a crash, until the next launch |
 
 ### What is sent with every event
 
@@ -210,22 +215,24 @@ agent of the form `adnek-ios/0.1.0 (iOS 18.1; iPhone15,2) com.example.shop/2.4.1
 
 The package ships a privacy manifest (`PrivacyInfo.xcprivacy`): no tracking, no tracking domains, no required
 reason APIs (no `UserDefaults`, file timestamps, boot time or disk space), collected data types Product
-Interaction, Crash Data and Device ID, all not linked and not used for tracking.
+Interaction, Crash Data, Search History and Device ID, all not linked and not used for tracking. If you call
+`setUserID`, they are linked to the user: declare them as linked in your app's own privacy manifest.
 
 Answers for the App Store Connect privacy questionnaire ("nutrition label"), for what the SDK sends:
 
 | Data type | Collected when | Linked to the user | Tracking | Purpose |
 |---|---|---|---|---|
-| Usage Data › Product Interaction | always | No | No | Analytics |
-| Diagnostics › Crash Data | `captureCrashes` or `trackError` | No | No | Analytics (App Functionality if you use it to fix bugs) |
-| Identifiers › Device ID | only after `setConsent(true)` (random install id) | No | No | Analytics |
+| Usage Data › Product Interaction | always | No (Yes with a user id) | No | Analytics |
+| Diagnostics › Crash Data | `captureCrashes` or `trackError` | No (Yes with a user id) | No | Analytics (App Functionality if you use it to fix bugs) |
+| Identifiers › Device ID | only after `setConsent(true)` (random install id) | No (Yes with a user id) | No | Analytics |
 | Identifiers › User ID | only if you call `setUserID` (sent with consent) | Yes | No | Analytics |
 | Purchases › Purchase History | only if you use `trackOrder` / `trackCartUpdate` | No (Yes with a user id) | No | Analytics |
+| Search History | only if you use `trackSearch` | No (Yes with a user id) | No | Analytics |
 | Location › Coarse Location | if your adnek instance derives country/region from the anonymised IP | No | No | Analytics |
 
 "Tracking" in Apple's sense (linking with data of other companies, data brokers, advertising) never happens, so no
 App Tracking Transparency prompt is needed. Add the User ID and Purchase History entries to your app's own privacy
-manifest if you use them.
+manifest if you use them, and mark the entries as linked if you call `setUserID`.
 
 ## Troubleshooting
 
