@@ -8,7 +8,7 @@ status=${PIPESTATUS[0]}
 [ "$status" -eq 0 ] && exit 0
 
 # Compiler and XCTest errors, swift-testing issues, fatal errors, crashes. Deduplicated, first 30.
-lines=$(grep -E 'error:|[Ff]atal error|recorded an issue|failed \(|signal code|Exited with' "$log" | awk '!seen[$0]++' | head -30)
+lines=$(grep -E 'error:|[Ff]atal error|recorded an issue|failed \(|signal code|Exited with' "$log" | grep -v '^ *|' | awk '!seen[$0]++' | head -30)
 n=0
 while IFS= read -r line; do
   [ -z "$line" ] && continue

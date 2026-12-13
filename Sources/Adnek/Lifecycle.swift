@@ -63,7 +63,10 @@ enum Lifecycle {
         tracker.releaseLaunch()
         tracker.store.persistNow()
         guard !tracker.dryRun else { return }
-        #if canImport(Darwin)
+        #if os(macOS)
+        // A Mac app keeps running when it resigns active (and the API below is unavailable there).
+        Task { await tracker.dispatcher.flush() }
+        #elseif canImport(Darwin)
         ProcessInfo.processInfo.performExpiringActivity(withReason: "adnek: send queued events") { expired in
             guard !expired else { return } // the queue is persisted; it is sent on the next launch
             let done = DispatchSemaphore(value: 0)
