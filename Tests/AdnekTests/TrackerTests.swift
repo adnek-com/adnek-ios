@@ -16,8 +16,14 @@ final class TrackerTests: XCTestCase {
     /// The events of every request, in order.
     var sent: [[String: Any]] { transport.requests.flatMap { $0 } }
 
+    var last: Tracker?
+
+    /// A new launch. The previous one's queue is written first (asynchronous writes would race the new launch's read).
     func launch(version: String = "1.0", dryRun: Bool = false) -> Tracker {
-        makeTracker(dir: dir, transport: transport, version: version, dryRun: dryRun)
+        last?.store.persistNow()
+        let t = makeTracker(dir: dir, transport: transport, version: version, dryRun: dryRun)
+        last = t
+        return t
     }
 
     func testInstallAndUpdateGoWithTheFirstEventAndItsCampaign() async {

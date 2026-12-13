@@ -9,6 +9,8 @@ status=${PIPESTATUS[0]}
 
 # Compiler and XCTest errors, swift-testing issues, fatal errors, crashes. Deduplicated, first 30.
 lines=$(grep -E 'error:|[Ff]atal error|recorded an issue|failed \(|signal code|Exited with' "$log" | grep -v '^ *|' | awk '!seen[$0]++' | head -30)
+# Nothing recognised: the end of the output usually says why.
+[ -z "$lines" ] && lines=$(grep -v '^[[:space:]]*$' "$log" | tail -25)
 n=0
 while IFS= read -r line; do
   [ -z "$line" ] && continue
@@ -20,6 +22,6 @@ while IFS= read -r line; do
     n=$((n + 1))
   fi
 done <<< "$lines"
-all=$(printf '%s' "${lines:-no matching lines, see log}" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+all=$(printf '%s' "$lines" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
 echo "::error::exit $status: $*%0A$all"
 exit "$status"
