@@ -25,6 +25,11 @@ struct QueuedEvent: Codable, Sendable, Equatable {
         }
         return "{" + head + "," + body.dropFirst()
     }
+
+    /// The event without install id, user id and consent flag, with `launchVID` (consent withdrawn after queueing).
+    func withoutConsent(launchVID: String) -> QueuedEvent {
+        consent ? QueuedEvent(eid: eid, ts: ts, vid: launchVID, consent: false, uid: nil, body: body) : self
+    }
 }
 
 /// Files in `Application Support/adnek/<app id>/`, excluded from backups (a restored device is a new install) and
@@ -85,46 +90,52 @@ struct PersistedState: Codable, Sendable, Equatable {
 }
 
 /// Persistent, bounded event queue, oldest first. Over `maxEvents` or `maxBytes` the oldest events are dropped;
-/// events older than 24 hours are dropped before sending (the collector would reject them). Changes are written
-/// asynchronously on a serial queue, coalesced; `persistNow()` writes synchronously.
+/// events older than 24 hours are dropped before sending (the collector would reject them). The file is read on a
+/// background queue (not on the main thread at launch) and left alone while it cannot be read (before the first
+/// unlock); changes made meanwhile are applied to it when it is read. Changes are written asynchronously on a serial
+/// queue, coalesced; `persistNow()` writes synchronously.
 final class EventStore: @unchecked Sendable {
     static let maxAge: Int64 = 24 * 60 * 60 * 1000
+
+    struct State {
+        var items: [QueuedEvent] = []
+        var saveScheduled = false
+        /// The file was read (or is missing). Until then it is never written.
+        var loaded = false
+        /// Cleared, or rewritten, before the file was read: applied to the file's events when read.
+        var cleared = false
+        var rewrites: [@Sendable (QueuedEvent) -> QueuedEvent] = []
+    }
 
     let maxEvents: Int
     let maxBytes: Int
     private let file: URL?
     private let io = DispatchQueue(label: "com.adnek.sdk.store")
-    private let state: Locked<(items: [QueuedEvent], saveScheduled: Bool)>
-    /// False when the file exists but could not be read: it is left alone instead of being overwritten.
-    private let writable: Bool
+    private let state = Locked(State())
 
     init(file: URL?, maxEvents: Int = 1000, maxBytes: Int = 2 * 1024 * 1024) {
         self.file = file
         self.maxEvents = maxEvents
         self.maxBytes = maxBytes
-        var items: [QueuedEvent] = []
-        switch Storage.read(file) {
-        case .missing:
-            writable = true
-        case .unreadable:
-            writable = false
-        case .data(let data):
-            writable = true
-            items = (try? JSONDecoder().decode([QueuedEvent].self, from: data)) ?? [] // corrupt: start over
-        }
-        state = Locked((items, false))
+        io.async { self.load() }
     }
 
+    /// Events in memory (without those of a file not read yet).
     var count: Int { state.withLock { $0.items.count } }
-    var items: [QueuedEvent] { state.withLock { $0.items } }
+    var items: [QueuedEvent] {
+        reload()
+        return state.withLock { $0.items }
+    }
+
+    /// Reads the file if it was not readable before. Blocks: not for the main thread.
+    func reload() {
+        if !state.withLock({ $0.loaded }) { io.sync { load() } }
+    }
 
     func add(_ event: QueuedEvent) {
         state.withLock { s in
             s.items.append(event)
-            var bytes = s.items.reduce(0) { $0 + $1.body.utf8.count }
-            while s.items.count > maxEvents || (bytes > maxBytes && s.items.count > 1) {
-                bytes -= s.items.removeFirst().body.utf8.count
-            }
+            trim(&s)
         }
         scheduleSave()
     }
@@ -133,6 +144,7 @@ final class EventStore: @unchecked Sendable {
     /// stale events first; `now` is the device clock that wrote `ts`, so a wrong device clock does not expire
     /// events (the collector corrects the clock with `sent`).
     func batch(now: Int64, maxBytes: Int = Limits.batchBytes, size: (QueuedEvent) -> Int) -> [QueuedEvent] {
+        reload()
         let (out, dropped) = state.withLock { s -> ([QueuedEvent], Bool) in
             let before = s.items.count
             s.items.removeAll { $0.ts < now - Self.maxAge }
@@ -150,6 +162,12 @@ final class EventStore: @unchecked Sendable {
         return out
     }
 
+    /// Those of `events` still queued, as queued now (by `eid`, in queue order).
+    func current(_ events: [QueuedEvent]) -> [QueuedEvent] {
+        let ids = Set(events.map(\.eid))
+        return state.withLock { $0.items.filter { ids.contains($0.eid) } }
+    }
+
     /// Removes sent (or dropped) events by `eid`, so a queue cleared or trimmed meanwhile stays consistent.
     func remove(_ events: [QueuedEvent]) {
         let ids = Set(events.map(\.eid))
@@ -161,8 +179,20 @@ final class EventStore: @unchecked Sendable {
         if changed { scheduleSave() }
     }
 
+    /// Replaces every queued event by `f(event)`, also those of a file not read yet.
+    func rewrite(_ f: @escaping @Sendable (QueuedEvent) -> QueuedEvent) {
+        state.withLock { s in
+            s.items = s.items.map(f)
+            if !s.loaded { s.rewrites.append(f) }
+        }
+        scheduleSave()
+    }
+
     func clear() {
-        state.withLock { $0.items.removeAll() }
+        state.withLock { s in
+            s.items.removeAll()
+            if !s.loaded { (s.cleared, s.rewrites) = (true, []) }
+        }
         scheduleSave()
     }
 
@@ -171,8 +201,33 @@ final class EventStore: @unchecked Sendable {
         io.sync { save() }
     }
 
+    /// On `io` only.
+    private func load() {
+        guard !state.withLock({ $0.loaded }) else { return }
+        var stored: [QueuedEvent] = []
+        switch Storage.read(file) {
+        case .missing: break
+        case .unreadable: return
+        case .data(let data): stored = (try? JSONDecoder().decode([QueuedEvent].self, from: data)) ?? [] // corrupt: start over
+        }
+        let changed = state.withLock { s -> Bool in
+            if !s.cleared { s.items = s.rewrites.reduce(stored) { $0.map($1) } + s.items }
+            (s.loaded, s.cleared, s.rewrites) = (true, false, [])
+            trim(&s)
+            return s.saveScheduled
+        }
+        if changed { save() }
+    }
+
+    private func trim(_ s: inout State) {
+        var bytes = s.items.reduce(0) { $0 + $1.body.utf8.count }
+        while s.items.count > maxEvents || (bytes > maxBytes && s.items.count > 1) {
+            bytes -= s.items.removeFirst().body.utf8.count
+        }
+    }
+
     private func scheduleSave() {
-        guard writable, file != nil else { return }
+        guard file != nil else { return }
         let schedule = state.withLock { s -> Bool in
             defer { s.saveScheduled = true }
             return !s.saveScheduled
@@ -182,13 +237,14 @@ final class EventStore: @unchecked Sendable {
 
     // ponytail: rewrites the whole file (at most ~2 MB, usually a few events since the queue is sent every 30 s);
     // switch to an append-only log if profiles ever show it.
+    /// On `io` only. Never writes a file that was not read: it may hold events not loaded yet.
     private func save() {
-        guard writable else { return }
-        let items = state.withLock { s -> [QueuedEvent] in
+        let items = state.withLock { s -> [QueuedEvent]? in
+            guard s.loaded else { return nil }
             s.saveScheduled = false
             return s.items
         }
-        guard let data = try? JSONEncoder().encode(items) else { return }
+        guard let items, let data = try? JSONEncoder().encode(items) else { return }
         Storage.write(data, to: file)
     }
 }

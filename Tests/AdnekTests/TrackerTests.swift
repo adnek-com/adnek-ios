@@ -200,6 +200,107 @@ final class TrackerTests: XCTestCase {
         for _ in 0..<100 where transport.requests.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(transport.requests.first?.count, Tracker.flushAt)
     }
+
+    func testBeforeFirstUnlockNothingIsQueuedAndChoicesWait() async throws {
+        let stateFile = dir.appendingPathComponent("state.json")
+        try FileManager.default.createDirectory(at: stateFile, withIntermediateDirectories: true) // exists, unreadable
+        let t = launch()
+        t.trackEvent()
+        t.setConsent(true)
+        await t.flush()
+        XCTAssertTrue(sent.isEmpty, "unknown opt-out and version: nothing is sent")
+        XCTAssertEqual(t.store.count, 0)
+        var isDir: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stateFile.path, isDirectory: &isDir) && isDir.boolValue, "not overwritten")
+
+        try FileManager.default.removeItem(at: stateFile) // first unlock
+        try #"{"optOut":false,"version":"1.0"}"#.write(to: stateFile, atomically: true, encoding: .utf8)
+        t.trackEvent()
+        await t.flush()
+        XCTAssertEqual(sent.map { $0["type"] as! String }, ["event"], "the stored version is known again: no install")
+        XCTAssertEqual(sent[0]["consent"] as? Bool, true, "consent given meanwhile applies")
+        XCTAssertTrue(launch().hasConsent, "and is stored")
+    }
+
+    func testBeforeFirstUnlockAStoredOptOutIsRespected() async throws {
+        let stateFile = dir.appendingPathComponent("state.json")
+        try FileManager.default.createDirectory(at: stateFile, withIntermediateDirectories: true)
+        let t = launch()
+        t.trackEvent()
+        try FileManager.default.removeItem(at: stateFile)
+        try #"{"optOut":true,"version":"1.0"}"#.write(to: stateFile, atomically: true, encoding: .utf8)
+        t.retryLoad()
+        t.trackEvent()
+        await t.flush()
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(t.isOptedOut)
+    }
+
+    func testRevokeRewritesTheStoredQueueAndRegrantStartsAfresh() async throws {
+        transport.respond { _ in .status(503) }
+        let t = launch()
+        t.setConsent(true)
+        let installID = t.visitorID
+        t.setUserID("customer-1")
+        t.trackEvent()
+        t.setConsent(false)
+        t.store.persistNow()
+        let queue = try String(contentsOf: dir.appendingPathComponent("queue.json"), encoding: .utf8)
+        XCTAssertFalse(queue.contains(installID), "the install id is gone from the device")
+        XCTAssertFalse(queue.contains("customer-1"), "and the user id")
+
+        t.setConsent(true) // a new install id: the old events stay without consent
+        XCTAssertNotEqual(t.visitorID, installID)
+        transport.respond { _ in .status(202) }
+        await t.flush()
+        let tap = try XCTUnwrap(sent.last { $0["type"] as? String == "event" })
+        XCTAssertEqual(tap["vid"] as? String, t.launchVID)
+        XCTAssertNil(tap["consent"])
+        XCTAssertNil(tap["uid"])
+    }
+
+    func testExceptionsAreCappedPerTypeAndMinute() async {
+        let t = launch()
+        for _ in 0..<7 { t.track(Events.error(NSError(domain: "D", code: 1), fatal: false, stack: "")) }
+        t.track(Events.error(NSError(domain: "E", code: 1), fatal: false, stack: ""))
+        clock.advance(60)
+        t.track(Events.error(NSError(domain: "D", code: 1), fatal: false, stack: ""))
+        await t.flush()
+        let names = sent.compactMap { $0["type"] as? String == "exception" ? $0["name"] as? String : nil }
+        XCTAssertEqual(names, Array(repeating: "D", count: 5) + ["E", "D"])
+    }
+
+    func testStaleCrashIsSentAsOfThisLaunchWithItsVersion() async throws {
+        let crashTS = clock.ms / 1000 - 3 * 24 * 3600
+        try "type SIGABRT\nts \(crashTS)\nversion 0.9\nbuild 3\nstack\n0 Shop 0x1\n"
+            .write(to: dir.appendingPathComponent("crash.txt"), atomically: true, encoding: .utf8)
+        let t = launch()
+        await t.flush()
+        let crash = try XCTUnwrap(sent.first { $0["type"] as? String == "exception" })
+        XCTAssertEqual(crash["ts"] as? Int, Int(clock.ms) - 1, "the launch time (the request moved the clock)")
+        let props = try XCTUnwrap(crash["props"] as? [String: String])
+        XCTAssertEqual(props["crashed_at"], ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(crashTS))))
+        XCTAssertEqual((crash["app"] as? [String: String])?["version"], "0.9", "the version that crashed")
+        XCTAssertEqual((crash["app"] as? [String: String])?["build"], "3")
+    }
+
+    func testInstallIsNotLostWhenTheLaunchEndsBeforeItIsQueued() async {
+        _ = launch() // killed before any event or send
+        let next = launch()
+        await next.flush()
+        XCTAssertEqual(sent.map { $0["type"] as! String }, ["app_install"])
+    }
+
+    func testRepeatedOnAppearCountsOnce() async {
+        let t = launch()
+        t.trackScreen("Home", dedupe: true)
+        t.trackScreen("Home", dedupe: true)
+        clock.advance(2)
+        t.trackScreen("Home", dedupe: true)
+        t.trackScreen("Home") // trackScreen itself never dedupes
+        await t.flush()
+        XCTAssertEqual(sent.filter { $0["type"] as? String == "pageview" }.count, 3)
+    }
 }
 
 private extension Tracker {

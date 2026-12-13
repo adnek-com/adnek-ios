@@ -12,6 +12,10 @@ final class Tracker: @unchecked Sendable {
     /// Queued events are sent at least this often, and as soon as `flushAt` are queued.
     static let flushInterval: Double = 30
     static let flushAt = 20
+    /// Exceptions kept per error type and minute (a loop that throws must not flood the queue).
+    static let maxExceptionsPerMinute = 5
+    /// A screen tracked again within this time (ms) by `.adnekScreen` is the same view appearing again.
+    static let screenDedupe: Int64 = 1000
 
     struct Launch {
         let type: String
@@ -19,16 +23,22 @@ final class Tracker: @unchecked Sendable {
         let ts: Int64
     }
 
+    enum Choice { case consent(Bool), optOut(Bool) }
+
     struct State {
-        var persisted: PersistedState
-        /// False when the state file exists but could not be read (protected data before the first unlock).
-        var stateWritable: Bool
+        var persisted = PersistedState()
+        /// False while the state file exists but cannot be read (protected data before the first unlock): nothing
+        /// is queued or sent, and consent or opt-out set meanwhile is applied once it is read.
+        var ready = false
+        var pending: [Choice] = []
         var userID: String?
         var screenURL: String
         /// Query of the last deep link, for the next screen view.
         var campaign: String?
         /// app_install / app_update of this launch, waiting for the first event (see `releaseLaunch`).
         var launch: Launch?
+        var lastScreen: (url: String, ts: Int64)?
+        var exceptions: (minute: Int64, counts: [String: Int]) = (0, [:])
     }
 
     let siteID: Int
@@ -38,6 +48,7 @@ final class Tracker: @unchecked Sendable {
     let storage: Storage
     let launchVID: String
     let dryRun: Bool
+    private let launchTS: Int64
     private let log: Log
     private let now: @Sendable () -> Date
     private let state: Locked<State>
@@ -56,16 +67,10 @@ final class Tracker: @unchecked Sendable {
         self.now = now
         log = Log(enabled: debug || dryRun)
         launchVID = Limits.randomHex()
+        launchTS = ms(now())
         storage.prepare()
 
-        var persisted = PersistedState()
-        var known = true
-        switch Storage.read(storage.state) {
-        case .missing: break
-        case .unreadable: known = false
-        case .data(let data): persisted = (try? JSONDecoder().decode(PersistedState.self, from: data)) ?? persisted
-        }
-        let state = Locked(State(persisted: persisted, stateWritable: known, screenURL: "app://\(context.appID)/"))
+        let state = Locked(State(screenURL: "app://\(context.appID)/"))
         self.state = state
         store = EventStore(file: storage.queue)
         dispatcher = Dispatcher(
@@ -74,32 +79,63 @@ final class Tracker: @unchecked Sendable {
             consentNow: { state.withLock { $0.persisted.installID != nil } }, launchVID: launchVID,
             now: now, random: random, log: log, autoRetry: autoRetry
         )
+        _ = state.withLock { load(&$0) }
+    }
 
-        let ts = ms(now())
-        state.withLock { st in
-            // A crash of an earlier launch: queued as it is, it belongs to that launch, not to this launch's visit.
-            let crash = CrashReport.take(from: storage.crash)
-            if st.persisted.optOut {
-                store.clear()
-            } else if let crash {
-                let draft = Events.exception(type: crash.type, message: crash.message, stack: crash.stack, fatal: true)
-                enqueue([event(draft, ts: crash.ts, st: &st)])
-            }
-            guard known else { return } // unknown last version: no install or update this launch
-            switch st.persisted.version {
-            case nil:
-                st.launch = Launch(type: "app_install", fields: [:], ts: ts)
-            case let prev? where prev != context.version:
-                st.launch = Launch(
-                    type: "app_update", fields: ["props": .object(["prev_version": .string(Limits.clip(prev, Limits.propValue))])], ts: ts
-                )
-            default: break
-            }
-            if st.persisted.version != context.version {
-                st.persisted.version = context.version
-                save(st)
-            }
+    /// Retries reading the state file if it could not be read at launch (protected data became available).
+    func retryLoad() {
+        _ = state.withLock { load(&$0) }
+    }
+
+    /// Reads the persisted state and handles what the last launch left: a crash, an install or an update. Does
+    /// nothing while the state file cannot be read; true once it was read.
+    @discardableResult
+    private func load(_ st: inout State) -> Bool {
+        if st.ready { return true }
+        switch Storage.read(storage.state) {
+        case .unreadable: return false
+        case .missing: break
+        case .data(let data): st.persisted = (try? JSONDecoder().decode(PersistedState.self, from: data)) ?? PersistedState()
         }
+        st.ready = true
+        let pending = st.pending
+        st.pending = []
+        for choice in pending { apply(choice, &st) }
+
+        // A crash of an earlier launch: queued as it is, it belongs to that launch, not to this launch's visit.
+        let crash = CrashReport.take(from: storage.crash)
+        if st.persisted.optOut {
+            store.clear()
+        } else if let crash {
+            var draft = Events.exception(type: crash.type, message: crash.message, stack: crash.stack, fatal: true)
+            var ts = crash.ts
+            if ts < launchTS - EventStore.maxAge, case .object(var props)? = draft.fields["props"] {
+                // Too old for the collector: sent as of this launch, with the time of the crash.
+                props["crashed_at"] = .string(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(ts) / 1000)))
+                draft.fields["props"] = .object(props)
+                ts = launchTS
+            }
+            enqueue([event(draft, ts: ts, st: &st, version: crash.version.isEmpty ? nil : (crash.version, crash.build))])
+        }
+        switch st.persisted.version {
+        case nil:
+            st.launch = Launch(type: "app_install", fields: [:], ts: launchTS)
+        case let prev? where prev != context.version:
+            st.launch = Launch(
+                type: "app_update", fields: ["props": .object(["prev_version": .string(Limits.clip(prev, Limits.propValue))])],
+                ts: launchTS
+            )
+        default: break
+        }
+        // The new version is stored once its install or update event is queued (`releaseLaunch`).
+        var changed = !pending.isEmpty
+        if st.persisted.optOut { st.launch = nil }
+        if st.launch == nil && st.persisted.version != context.version {
+            st.persisted.version = context.version
+            changed = true
+        }
+        if changed { save(st) }
+        return true
     }
 
     // MARK: Privacy
@@ -109,25 +145,34 @@ final class Tracker: @unchecked Sendable {
     /// The visitor id sent now: the install id with consent, else the per-launch id.
     var visitorID: String { state.withLock { $0.persisted.installID ?? launchVID } }
 
-    func setConsent(_ granted: Bool) {
+    func setConsent(_ granted: Bool) { change(.consent(granted)) }
+
+    func setOptOut(_ optOut: Bool) { change(.optOut(optOut)) }
+
+    private func change(_ choice: Choice) {
         state.withLock { st in
-            if granted {
-                if st.persisted.installID == nil { st.persisted.installID = Limits.randomHex() }
-            } else {
-                st.persisted.installID = nil
-            }
+            guard load(&st) else { return st.pending.append(choice) }
+            apply(choice, &st)
             save(st)
         }
     }
 
-    func setOptOut(_ optOut: Bool) {
-        state.withLock { st in
+    private func apply(_ choice: Choice, _ st: inout State) {
+        switch choice {
+        case .consent(true):
+            if st.persisted.installID == nil { st.persisted.installID = Limits.randomHex() }
+        case .consent(false):
+            st.persisted.installID = nil
+            // Queued events lose the install id, the user id and the consent flag, also in the stored queue.
+            let vid = launchVID
+            store.rewrite { $0.withoutConsent(launchVID: vid) }
+        case .optOut(let optOut):
             st.persisted.optOut = optOut
             if optOut {
+                if st.launch != nil { st.persisted.version = context.version }
                 st.launch = nil
                 store.clear()
             }
-            save(st)
         }
     }
 
@@ -138,17 +183,21 @@ final class Tracker: @unchecked Sendable {
 
     // MARK: Tracking
 
-    func trackScreen(_ name: String, path: String? = nil) {
+    /// `dedupe`: ignore the same screen again within `screenDedupe` (a SwiftUI view's repeated `onAppear`).
+    func trackScreen(_ name: String, path: String? = nil, dedupe: Bool = false) {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let slug = Limits.slugPath(path ?? name)
         if title.isEmpty && slug.isEmpty { return Log.warn("trackScreen needs a name") }
         let ts = ms(now())
         state.withLock { st in
-            st.screenURL = Limits.clip("app://\(context.appID)/\(slug)", Limits.url)
+            let screen = Limits.clipBytes("app://\(context.appID)/\(slug)", Limits.url)
+            if dedupe, let last = st.lastScreen, last.url == screen, ts - last.ts < Self.screenDedupe { return }
+            st.lastScreen = (screen, ts)
+            st.screenURL = screen
             let query = st.campaign
             st.campaign = nil
-            var url = st.screenURL
-            if let query, url.count + query.count + 1 <= Limits.url { url += "?" + query }
+            var url = screen
+            if let query, url.utf8.count + query.utf8.count + 1 <= Limits.url { url += "?" + query }
             var draft = Draft(type: "pageview", fields: ["url": .string(url)])
             if !title.isEmpty { draft.fields["title"] = .string(Limits.clip(title, Limits.title)) }
             emit(draft, ts: ts, st: &st)
@@ -168,7 +217,10 @@ final class Tracker: @unchecked Sendable {
 
     /// Releases a waiting install or update event (timer, background, flush).
     func releaseLaunch() {
-        state.withLock { st in enqueue(launchEvent(url: nil, st: &st)) }
+        state.withLock { st in
+            guard load(&st) else { return }
+            releaseLaunch(url: nil, st: &st)
+        }
     }
 
     /// Sends queued events now, ignoring a running backoff.
@@ -186,33 +238,46 @@ final class Tracker: @unchecked Sendable {
     // MARK: Internals
 
     private func emit(_ draft: Draft, ts: Int64, st: inout State) {
-        guard !st.persisted.optOut else { return }
-        let e = event(draft, ts: ts, st: &st)
-        enqueue(launchEvent(url: draft.fields["url"] ?? .string(st.screenURL), st: &st) + [e])
+        guard load(&st), !st.persisted.optOut else { return }
+        if draft.type == "exception", case .string(let name)? = draft.fields["name"] {
+            if st.exceptions.minute != ts / 60_000 { st.exceptions = (ts / 60_000, [:]) }
+            let n = (st.exceptions.counts[name] ?? 0) + 1
+            st.exceptions.counts[name] = n
+            if n > Self.maxExceptionsPerMinute { return log.debug("dropped a \(name): more than \(Self.maxExceptionsPerMinute) this minute") }
+        }
+        releaseLaunch(url: draft.fields["url"] ?? .string(st.screenURL), st: &st)
+        enqueue([event(draft, ts: ts, st: &st)])
         // A fatal error is sent at once: the app may not live much longer.
         if case .object(let props)? = draft.fields["props"], draft.type == "exception", props["fatal"] == .string("1"), !dryRun {
             Task { await dispatcher.flush(force: true) }
         }
     }
 
-    /// app_install / app_update of this launch. It waits for the first event and takes its URL (with a deep link's
-    /// campaign), so the install shares the visit, entry screen and campaign of the first screen instead of opening
-    /// a visit of its own at `app://<app id>/`. Without an event it goes out with the next send.
-    private func launchEvent(url: JSON?, st: inout State) -> [QueuedEvent] {
-        guard let l = st.launch, !st.persisted.optOut else { return [] }
+    /// Queues app_install / app_update of this launch, then stores the new version. It waits for the first event and
+    /// takes its URL (with a deep link's campaign), so the install shares the visit, entry screen and campaign of the
+    /// first screen instead of opening a visit of its own at `app://<app id>/`. Without an event it goes out with the
+    /// next send.
+    private func releaseLaunch(url: JSON?, st: inout State) {
+        guard let l = st.launch, !st.persisted.optOut else { return }
         st.launch = nil
         var draft = Draft(type: l.type, fields: l.fields)
         if let url { draft.fields["url"] = url }
-        return [event(draft, ts: l.ts, st: &st)]
+        enqueue([event(draft, ts: l.ts, st: &st)])
+        store.persistNow()
+        st.persisted.version = context.version
+        save(st)
     }
 
-    private func event(_ draft: Draft, ts: Int64, st: inout State) -> QueuedEvent {
+    /// `version`: app version and build of an earlier launch (a crash), instead of this launch's.
+    private func event(_ draft: Draft, ts: Int64, st: inout State, version: (String, String)? = nil) -> QueuedEvent {
         var body = draft.fields
         body["site"] = .int(siteID)
         body["type"] = .string(draft.type)
         if body["url"] == nil { body["url"] = .string(st.screenURL) }
         body["ts"] = .int(Int(ts))
-        body["app"] = .object(context.app)
+        var app = context
+        if let (v, b) = version { (app.version, app.build) = (v, b) }
+        body["app"] = .object(app.app)
         if !context.screen.isEmpty { body["screen"] = .string(context.screen) }
         if !context.lang.isEmpty { body["lang"] = .string(context.lang) }
         let installID = st.persisted.installID
@@ -236,7 +301,7 @@ final class Tracker: @unchecked Sendable {
     }
 
     private func save(_ st: State) {
-        guard st.stateWritable, let data = try? JSONEncoder().encode(st.persisted) else { return }
+        guard st.ready, let data = try? JSONEncoder().encode(st.persisted) else { return }
         Storage.write(data, to: storage.state)
     }
 }

@@ -52,7 +52,9 @@ struct AppContext: Sendable, Equatable {
     @MainActor
     static func current(appID: String?) -> AppContext {
         let info = Bundle.main.infoDictionary ?? [:]
-        let id = (appID ?? Bundle.main.bundleIdentifier ?? "app").lowercased()
+        var id = (appID ?? Bundle.main.bundleIdentifier ?? "app").lowercased()
+        // An app extension counts as its app: `com.example.shop.widget` → `com.example.shop`.
+        if appID == nil, Bundle.main.bundlePath.hasSuffix(".appex"), let dot = id.lastIndex(of: ".") { id = String(id[..<dot]) }
         var ctx = AppContext(appID: id.isEmpty ? "app" : id)
         ctx.version = info["CFBundleShortVersionString"] as? String ?? ""
         ctx.build = info["CFBundleVersion"] as? String ?? ""

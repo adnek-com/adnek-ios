@@ -14,7 +14,8 @@ import Network
 enum Lifecycle {
     @MainActor
     static func observe(_ tracker: Tracker) {
-        if tracker.store.count > 0 { tracker.tick() }
+        // What earlier launches left queued (read off the main thread); the install or update event waits.
+        if !tracker.dryRun { Task.detached(priority: .utility) { await tracker.dispatcher.flush() } }
 
         Task.detached(priority: .utility) {
             while true {
@@ -27,6 +28,10 @@ enum Lifecycle {
         #if canImport(UIKit) && !os(watchOS)
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
             background(tracker)
+        }
+        // Launched before the first unlock after a reboot: the stored state becomes readable now.
+        center.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: nil) { _ in
+            tracker.retryLoad()
         }
         center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             tracker.releaseLaunch()

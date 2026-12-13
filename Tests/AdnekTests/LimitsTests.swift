@@ -36,6 +36,7 @@ final class LimitsTests: XCTestCase {
         XCTAssertEqual(Limits.scrub("card 4111111111111111, phone 0301234567"), "card <num>, phone <num>")
         XCTAssertEqual(Limits.scrub("order 123456 at 0x0000000104a3c123"), "order 123456 at 0x0000000104a3c123")
         XCTAssertEqual(Limits.scrub("addr 0x1000000000"), "addr 0x1000000000")
+        XCTAssertEqual(Limits.scrub("3 Shop 0x0000000104a3c123 main + 1234567"), "3 Shop 0x0000000104a3c123 main + 1234567", "frame offsets stay")
     }
 
     func testIDs() {

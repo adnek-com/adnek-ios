@@ -69,9 +69,9 @@ enum Limits {
     }
 
     private static let email = try! NSRegularExpression(pattern: "[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\\.[A-Za-z]{2,63}") // bounded: linear on long input
-    // Digit runs of 7+ (phone, card, account numbers). Not after `0x`: addresses in stack traces are needed for
-    // symbolication.
-    private static let digits = try! NSRegularExpression(pattern: "(?<!0x)\\b\\d{7,}\\b")
+    // Digit runs of 7+ (phone, card, account numbers). Not after `0x` or `+ `: addresses and offsets in stack
+    // traces (`Shop + 1234567`) are needed for symbolication.
+    private static let digits = try! NSRegularExpression(pattern: "(?<!0x)(?<!\\+ )\\b\\d{7,}\\b")
 
     /// `s` with e-mail addresses and long digit runs replaced. The collector scrubs as well; this keeps them off the
     /// wire and off the device's queue.
@@ -81,7 +81,7 @@ enum Limits {
 
     static func isHTTPURL(_ url: URL) -> Bool {
         let s = url.absoluteString
-        return s.count <= Self.url && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        return s.utf8.count <= Self.url && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
             && !(url.host ?? "").isEmpty
     }
 

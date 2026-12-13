@@ -82,7 +82,7 @@ final class DispatcherTests: XCTestCase {
         XCTAssertEqual(store.count, 0, "event 3 alone is still too large: dropped")
     }
 
-    func test429HonoursRetryAfter() async {
+    func test429HonoursRetryAfterEvenWhenForced() async {
         fill(2)
         transport.respond { _ in .status(429, headers: ["retry-after": "120"]) }
         let d = make()
@@ -92,12 +92,43 @@ final class DispatcherTests: XCTestCase {
         XCTAssertEqual(store.count, 2)
 
         transport.respond { _ in .status(202) }
-        await d.flush() // automatic sends wait
+        await d.flush()
+        await d.flush(force: true) // Adnek.flush(), a fatal error, a reconnect: the server asked to wait
         XCTAssertEqual(transport.requests.count, 1)
-        await d.flush(force: true) // Adnek.flush() does not
+        clock.advance(120)
+        await d.flush()
         XCTAssertEqual(store.count, 0)
         let cleared = await d.blockedUntil
         XCTAssertNil(cleared)
+    }
+
+    func testRetryAfterZeroWaitsASecond() async {
+        fill(1)
+        transport.respond { _ in .status(429, headers: ["retry-after": "0"]) }
+        let d = make()
+        await d.flush()
+        let wait = await d.blockedUntil!.timeIntervalSince(clock.now)
+        XCTAssertEqual(wait, 1, accuracy: 0.01, "no tight loop")
+    }
+
+    func testForceSkipsABackoffButNotARateLimit() async {
+        fill(1)
+        transport.respond { _ in .status(503) }
+        let d = make()
+        await d.flush()
+        transport.respond { _ in .status(202) }
+        await d.flush(force: true)
+        XCTAssertEqual(store.count, 0, "a backoff after a server error does not stop Adnek.flush()")
+    }
+
+    func testEventsDeletedDuringASendAreNotResent() async {
+        fill(4)
+        transport.respond { [store] events in
+            store!.clear() // opt-out while the request is in flight
+            return events.count > 1 ? .status(413) : .status(202)
+        }
+        await make().flush()
+        XCTAssertEqual(sentIDs, [[0, 1, 2, 3]], "the split halves are no longer queued")
     }
 
     func testServerErrorsAndNetworkErrorsBackOffExponentially() async {

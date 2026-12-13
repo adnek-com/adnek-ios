@@ -51,8 +51,9 @@ final class URLSessionTransport: Transport, @unchecked Sendable {
 
 /// Sends the queue in batches, one request at a time, and handles the collector's answers (wire protocol v1):
 /// 2xx done; 400 drop the events the problem body lists as invalid and resend the rest (without that list: each
-/// event once alone, then drop the failing ones); 413 split; 429 wait for Retry-After; 5xx and network errors keep
-/// the queue and back off exponentially (2 s to 5 min, with jitter).
+/// event once alone, then drop the failing ones); 413 split; 429 wait for Retry-After (at least 1 s); 5xx and network
+/// errors keep the queue and back off exponentially (2 s to 5 min, with jitter). Events no longer queued when their
+/// turn comes (opt-out) are not sent; events rewritten meanwhile (consent withdrawn) are sent as rewritten.
 actor Dispatcher {
     static let minBackoff: Double = 2
     static let maxBackoff: Double = 300
@@ -74,6 +75,8 @@ actor Dispatcher {
     private var running: Task<Void, Never>?
     private var retry: Task<Void, Never>?
     private var failures = 0
+    /// The current block is a 429's Retry-After, which `force` respects too.
+    private var rateLimited = false
 
     /// While set and in the future, automatic sends wait (backoff or Retry-After).
     private(set) var blockedUntil: Date?
@@ -97,11 +100,11 @@ actor Dispatcher {
         self.autoRetry = autoRetry
     }
 
-    /// Sends until the queue is empty or a request fails. `force` ignores a running backoff. Concurrent calls wait
-    /// for the running send.
+    /// Sends until the queue is empty or a request fails. `force` ignores a running backoff, not a 429's Retry-After.
+    /// Concurrent calls wait for the running send.
     func flush(force: Bool = false) async {
         if let running { return await running.value }
-        if !force, let b = blockedUntil, now() < b { return }
+        if let b = blockedUntil, now() < b, !force || rateLimited { return }
         let task = Task { await self.run() }
         running = task
         await task.value
@@ -119,8 +122,11 @@ actor Dispatcher {
         }
     }
 
-    /// Sends `batch`; false stops the run (the queue is kept and a retry is scheduled).
-    private func send(_ batch: [QueuedEvent]) async -> Bool {
+    /// Sends those of `events` that are still queued, as queued now; false stops the run (the queue is kept and a
+    /// retry is scheduled).
+    private func send(_ events: [QueuedEvent]) async -> Bool {
+        let batch = store.current(events)
+        if batch.isEmpty { return true }
         let res = await post(batch)
         let status = res?.status ?? 0
         switch status {
@@ -154,7 +160,8 @@ actor Dispatcher {
             return true
         case 429:
             let secs = res?.headers["retry-after"].flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-            if let secs, secs >= 0 { block(min(secs, Self.maxRetryAfter)) } else { block(backoff()) }
+            let wait = if let secs, secs >= 0 { min(max(secs, 1), Self.maxRetryAfter) } else { backoff() }
+            block(wait, rateLimited: true)
             return false
         default:
             block(backoff())
@@ -198,16 +205,22 @@ actor Dispatcher {
         return base * (0.5 + random() * 0.5) // equal jitter
     }
 
-    private func block(_ seconds: Double) {
+    private func block(_ seconds: Double, rateLimited: Bool = false) {
         blockedUntil = now().addingTimeInterval(seconds)
+        self.rateLimited = rateLimited
         log.debug("retrying in \(Int(seconds * 1000)) ms")
         retry?.cancel()
         guard autoRetry else { return }
         retry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             if Task.isCancelled { return }
-            await self?.flush(force: true)
+            await self?.retryNow()
         }
+    }
+
+    private func retryNow() async {
+        blockedUntil = nil
+        await flush()
     }
 }
 

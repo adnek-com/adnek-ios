@@ -49,7 +49,8 @@ final class Locked<Value>: @unchecked Sendable {
 }
 
 /// Debug output (`AdnekConfig.debug`) and misuse warnings (always: they are bugs in the calling code). Uses the
-/// unified logging system, subsystem `com.adnek.sdk`, where available.
+/// unified logging system, subsystem `com.adnek.sdk`, where available; debug output is private there (it holds event
+/// bodies and user ids: shown in Xcode's console, redacted in Console without a debugger).
 struct Log: Sendable {
     let enabled: Bool
 
@@ -61,7 +62,7 @@ struct Log: Sendable {
         guard enabled else { return }
         let m = message()
         #if canImport(os)
-        Self.logger.debug("\(m, privacy: .public)")
+        Self.logger.debug("\(m, privacy: .private)")
         #else
         FileHandle.standardError.write(Data("adnek: \(m)\n".utf8))
         #endif

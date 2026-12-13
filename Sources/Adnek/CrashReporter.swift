@@ -11,6 +11,8 @@ import Glibc
 //
 //     type <exception name or signal name>
 //     ts <Unix seconds>
+//     version <app version>       (of the crashed launch)
+//     build <app build>
 //     message <reason>            (exceptions only)
 //     stack
 //     <frame lines>
@@ -34,6 +36,9 @@ struct CrashReport: Equatable {
     let stack: String
     /// Unix ms.
     let ts: Int64
+    /// App version and build of the crashed launch (empty in files of older SDK versions).
+    var version = ""
+    var build = ""
 
     /// Reads and deletes the crash file.
     static func take(from url: URL?) -> CrashReport? {
@@ -43,23 +48,27 @@ struct CrashReport: Equatable {
     }
 
     static func parse(_ text: String) -> CrashReport? {
-        var type = "", message = "", ts: Int64 = 0
+        var type = "", message = "", version = "", build = "", ts: Int64 = 0
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false)[...]
         while let line = lines.popFirst(), line != "stack" {
             if line.hasPrefix("type ") { type = String(line.dropFirst(5)) }
             if line.hasPrefix("ts ") { ts = Int64(line.dropFirst(3)) ?? 0 }
             if line.hasPrefix("message ") { message = String(line.dropFirst(8)) }
+            if line.hasPrefix("version ") { version = String(line.dropFirst(8)) }
+            if line.hasPrefix("build ") { build = String(line.dropFirst(6)) }
         }
         guard !type.isEmpty, ts > 0 else { return nil }
         let stack = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         if message.isEmpty, type.hasPrefix("SIG") { message = "fatal signal \(type)" }
-        return CrashReport(type: type, message: message, stack: stack, ts: ts * 1000)
+        return CrashReport(type: type, message: message, stack: stack, ts: ts * 1000, version: version, build: build)
     }
 }
 
 /// Everything the signal handler touches, allocated once at install and never freed.
 struct CrashState {
     var path: UnsafeMutablePointer<CChar>?
+    /// `version …\nbuild …\n`, written after the time.
+    var header: UnsafeMutablePointer<CChar>?
     var written: Int32 = 0
     var scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: 32)
     var frames = UnsafeMutablePointer<UInt>.allocate(capacity: CrashReporter.maxFrames)
@@ -85,9 +94,9 @@ enum CrashReporter {
     private static let installed = Locked(false)
 
     /// Installs the handlers once; later calls do nothing.
-    static func install(file: URL?) {
+    static func install(file: URL?, version: String, build: String) {
         guard let file, installed.withLock({ i in defer { i = true }; return !i }) else { return }
-        prepare(path: file.path)
+        prepare(path: file.path, version: version, build: build)
         #if canImport(Darwin)
         snapshotImages()
         installSignalHandlers()
@@ -96,8 +105,10 @@ enum CrashReporter {
     }
 
     /// Sets the crash file path (also used by tests).
-    static func prepare(path: String) {
+    static func prepare(path: String, version: String = "", build: String = "") {
+        func line(_ s: String) -> String { s.replacingOccurrences(of: "\n", with: " ") }
         crashState.pointee.path = strdup(path)
+        crashState.pointee.header = strdup("version \(line(version))\nbuild \(line(build))\n")
         crashState.pointee.written = 0
     }
 }
@@ -114,7 +125,9 @@ func writeSignalReport(signal: Int32, frames: UnsafePointer<UInt>, count: Int, t
     put(fd, signalName(signal))
     put(fd, "\nts ")
     putNumber(fd, UInt(bitPattern: time), radix: 10)
-    put(fd, "\nstack\n")
+    put(fd, "\n")
+    if let header = crashState.pointee.header { _ = write(fd, header, strlen(header)) }
+    put(fd, "stack\n")
     var i = 0
     while i < count {
         let address = frames[i]
@@ -266,7 +279,8 @@ extension CrashReporter {
         if s.pointee.written == 0, let path = s.pointee.path {
             s.pointee.written = 1
             let reason = (exception.reason ?? "").replacingOccurrences(of: "\n", with: " ")
-            let text = "type \(exception.name.rawValue)\nts \(Int(Date().timeIntervalSince1970))\nmessage \(reason)\nstack\n"
+            let header = s.pointee.header.map { String(cString: $0) } ?? ""
+            let text = "type \(exception.name.rawValue)\nts \(Int(Date().timeIntervalSince1970))\n\(header)message \(reason)\nstack\n"
                 + exception.callStackSymbols.joined(separator: "\n") + "\n"
             try? Data(text.utf8).write(to: URL(fileURLWithPath: String(cString: path)))
         }
@@ -278,8 +292,11 @@ private func onSignal(_ sig: Int32, _ info: UnsafeMutablePointer<siginfo_t>?, _ 
     let s = crashState
     if s.pointee.written == 0 {
         s.pointee.written = 1
+        // Type and time first: if the stack walk faults (corrupt stack), that much is on disk.
+        let t = time(nil)
+        writeSignalReport(signal: sig, frames: s.pointee.frames, count: 0, time: t)
         let n = collectFrames(context, into: s.pointee.frames, capacity: CrashReporter.maxFrames)
-        writeSignalReport(signal: sig, frames: s.pointee.frames, count: n, time: time(nil))
+        writeSignalReport(signal: sig, frames: s.pointee.frames, count: n, time: t)
     }
     // Restore the previous handlers and return: the faulting instruction runs again (abort raises again) and the
     // signal reaches the previous handler or the default action, which ends the process.

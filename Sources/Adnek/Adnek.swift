@@ -7,8 +7,9 @@ public struct AdnekConfig: Sendable {
     public var endpoint: URL
     /// The app's site id in adnek.
     public var siteID: Int
-    /// Host of the screen URLs (`app://<appID>/<path>`). Defaults to the bundle identifier. It must be one of the
-    /// app's ids (domain or allowed hosts) in adnek.
+    /// Host of the screen URLs (`app://<appID>/<path>`). Defaults to the bundle identifier; in an app extension, to
+    /// the containing app's (the extension's id without its last component). It must be one of the app's ids (domain
+    /// or allowed hosts) in adnek.
     public var appID: String?
     /// Reports crashes: uncaught Objective-C exceptions and fatal signals, sent on the next launch. See the README
     /// for what is captured and the limits.
@@ -64,7 +65,7 @@ public enum Adnek {
     /// Replaces the running tracker (tests).
     static func use(_ tracker: Tracker?) { shared.withLock { $0 = tracker } }
 
-    private static func with(_ body: (Tracker) -> Void) {
+    static func with(_ body: (Tracker) -> Void) {
         guard let t = tracker else { return Log.warn("call Adnek.start(_:) before tracking") }
         body(t)
     }
@@ -94,7 +95,7 @@ public enum Adnek {
         )
         use(t)
         // After the tracker took a crash file of the previous launch.
-        if config.captureCrashes { CrashReporter.install(file: storage.crash) }
+        if config.captureCrashes { CrashReporter.install(file: storage.crash, version: context.version, build: context.build) }
         Lifecycle.observe(t)
     }
 
@@ -125,14 +126,15 @@ public enum Adnek {
     public static var isOptedOut: Bool { tracker?.isOptedOut ?? false }
 
     /// `true` stores a random install id on the device and sends it with `consent: true`, so visits of later
-    /// launches are linked. `false` deletes it; the per-launch id is used again, also for events still queued.
+    /// launches are linked. `false` deletes it and rewrites the stored queue at once: queued events lose the install
+    /// id, the user id and the consent flag and get the per-launch id.
     public static func setConsent(_ granted: Bool) { with { $0.setConsent(granted) } }
 
     /// `true` stops tracking and deletes queued events; persisted until called with `false`.
     public static func setOptOut(_ optOut: Bool) { with { $0.setOptOut(optOut) } }
 
-    /// The signed-in user's id (at most 200 characters), `nil` after sign-out. Held in memory only and sent only
-    /// with consent; adnek stores a keyed hash of it, never the id.
+    /// The signed-in user's id (at most 200 characters), `nil` after sign-out. Not persisted by itself; sent only
+    /// with consent, stored with queued events until they are sent; adnek stores a keyed hash of it, never the id.
     public static func setUserID(_ userID: String?) { with { $0.setUserID(userID) } }
 
     // MARK: Tracking
@@ -197,7 +199,8 @@ public enum Adnek {
 
     /// A handled (or, with `fatal`, unrecoverable) error: its type, its description (at most 256 characters) and the
     /// call stack of this call (Swift errors carry no stack of their own). E-mail addresses and runs of 7 or more
-    /// digits are replaced before the event is queued. A fatal error is sent at once.
+    /// digits are replaced before the event is queued (not offsets after `+ ` in stack frames). A fatal error is
+    /// sent at once. At most 5 errors per type and minute are kept.
     public static func trackError(_ error: any Error, fatal: Bool = false) {
         let stack = Thread.callStackSymbols.drop { $0.contains("5Adnek") } // this SDK's own frames
         send(Events.error(error, fatal: fatal, stack: stack.joined(separator: "\n")))
