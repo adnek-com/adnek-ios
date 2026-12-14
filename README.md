@@ -160,6 +160,8 @@ What is sent: the error type (`MyApp.CheckoutError`; for an `NSError` its domain
 characters; for an `NSError` only its code, since user info often holds URLs and user data) and the call stack of
 the `trackError` call (Swift errors carry no stack of their own; it is symbolicated only in builds with symbols).
 E-mail addresses and runs of 7 or more digits are replaced before the event is queued; the server scrubs again.
+The other adnek SDKs call this method `trackException`; it is `trackError` here because Swift errors are `Error`
+values, not exceptions. It sends the same event.
 
 ### Crash capture
 
