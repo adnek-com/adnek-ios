@@ -81,7 +81,7 @@ final class E2ETests: XCTestCase {
 
         // 1. Fresh install of 1.2.0 (42) from a newsletter link, cookieless; a user id without consent is not sent.
         let l1 = launch(phone, version: "1.2.0", build: "42")
-        XCTAssertTrue(l1.context.userAgent.hasPrefix("adnek-ios/0.1.0"))
+        XCTAssertTrue(l1.context.userAgent.hasPrefix("adnek-ios/\(sdkVersion)"))
         Adnek.setUserID("user-42")
         Adnek.trackDeepLink(URL(string: "shop://open?utm_source=newsletter&utm_medium=email&utm_campaign=xmas&token=secret")!)
         Adnek.trackScreen("Home")

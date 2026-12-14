@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-14)
 
 - `trackException(_:fatal:)`, named like in the other adnek SDKs; `trackError`, the 0.1.0 name, stays as a
   deprecated alias and sends the same event.

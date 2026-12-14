@@ -7,7 +7,7 @@ import AppKit
 #endif
 
 /// Version of this SDK (kept equal to the CHANGELOG by a test).
-let sdkVersion = "0.1.0"
+let sdkVersion = "0.1.1"
 
 /// What the SDK reports about the app and the device: no identifiers, nothing that fingerprints a device beyond
 /// what a browser user agent carries.
@@ -37,7 +37,7 @@ struct AppContext: Sendable, Equatable {
         return out
     }
 
-    /// `adnek-ios/0.1.0 (iOS 18.1; iPhone15,2) com.example.app/1.2.0`, printable ASCII only. The collector's bot
+    /// `adnek-ios/0.1.1 (iOS 18.1; iPhone15,2) com.example.app/1.2.0`, printable ASCII only. The collector's bot
     /// filter never drops agents starting with `adnek-`.
     var userAgent: String {
         func ascii(_ s: String) -> String {

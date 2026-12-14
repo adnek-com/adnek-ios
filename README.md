@@ -7,12 +7,12 @@ Package Manager, no dependencies.
 
 ## Install
 
-In Xcode: **File › Add Package Dependencies…**, enter `https://github.com/adnek-com/adnek-ios` and choose the
-branch `main` (there is no tagged release yet). Or in `Package.swift`:
+In Xcode: **File › Add Package Dependencies…**, enter `https://github.com/adnek-com/adnek-ios` and choose
+**Up to Next Major Version** from `0.1.1`. Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/adnek-com/adnek-ios", branch: "main"),
+    .package(url: "https://github.com/adnek-com/adnek-ios", from: "0.1.1"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [.product(name: "Adnek", package: "adnek-ios")]),
@@ -229,7 +229,7 @@ authentication" (readable in the background after the first unlock):
 App version and build, platform, OS and version, device model (e.g. `iPhone15,2`), device type (mobile, tablet,
 desktop, tv), logical screen size, preferred language, network type (wifi, cellular, ethernet, other or offline,
 from `NWPathMonitor`), SDK version, the client time, a random event id, and a user
-agent of the form `adnek-ios/0.1.0 (iOS 18.1; iPhone15,2) com.example.shop/2.4.1`.
+agent of the form `adnek-ios/0.1.1 (iOS 18.1; iPhone15,2) com.example.shop/2.4.1`.
 
 ### App Store privacy
 
