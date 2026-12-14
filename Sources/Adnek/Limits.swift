@@ -55,6 +55,23 @@ enum Limits {
         return out.isEmpty ? nil : out
     }
 
+    static func isPropKey(_ key: String) -> Bool { matches(propKey, key) }
+
+    /// `url` without an `adnek_xd` query parameter and, with `vid`, with `adnek_xd=<vid>.<unix seconds in base 36>`:
+    /// the web tracker's cross-domain hand-off, which it accepts for 2 minutes. A URL that is not http(s) comes back
+    /// as is.
+    static func crossDomainURL(_ url: URL, vid: String?, now: Date) -> URL {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return url }
+        var items = (c.percentEncodedQueryItems ?? []).filter { $0.name != "adnek_xd" }
+        if let vid {
+            items.append(URLQueryItem(name: "adnek_xd", value: "\(vid).\(String(Int64(now.timeIntervalSince1970), radix: 36))"))
+        }
+        c.percentEncodedQueryItems = items.isEmpty ? nil : items
+        return c.url ?? url
+    }
+
     private static let slugJunk = try! NSRegularExpression(pattern: "[^\\p{L}\\p{N}._-]+")
 
     /// A screen path from a screen name or path: lower case, segments separated by `/`, characters other than

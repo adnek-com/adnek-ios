@@ -32,6 +32,8 @@ final class Tracker: @unchecked Sendable {
         var ready = false
         var pending: [Choice] = []
         var userID: String?
+        /// Props added to every event (`Adnek.setDimension`).
+        var dimensions: [String: String] = [:]
         var screenURL: String
         /// Query of the last deep link, for the next screen view.
         var campaign: String?
@@ -188,6 +190,18 @@ final class Tracker: @unchecked Sendable {
         state.withLock { $0.userID = id == nil || id!.isEmpty ? nil : Limits.clip(id!, Limits.userID) }
     }
 
+    func setDimension(_ key: String, value: String?) {
+        guard Limits.isPropKey(key) else { return Log.warn("setDimension needs a key of 1-64 letters, digits, _ . or -") }
+        let v = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.withLock { $0.dimensions[key] = v == nil || v!.isEmpty ? nil : Limits.clip(v!, Limits.propValue) }
+    }
+
+    /// `url` with the install id as `adnek_xd` (consent only, see `Adnek.webViewURL`).
+    func webViewURL(_ url: URL) -> URL {
+        let id = state.withLock { $0.ready && !$0.persisted.optOut ? $0.persisted.installID : nil }
+        return Limits.crossDomainURL(url, vid: id, now: now())
+    }
+
     // MARK: Tracking
 
     /// `dedupe`: ignore the same screen again within `screenDedupe` (a SwiftUI view's repeated `onAppear`).
@@ -288,6 +302,14 @@ final class Tracker: @unchecked Sendable {
         body["site"] = .int(siteID)
         body["type"] = .string(draft.type)
         if body["url"] == nil { body["url"] = .string(st.screenURL) }
+        if !st.dimensions.isEmpty {
+            var props: [String: JSON] = [:]
+            if case .object(let own)? = body["props"] { props = own } // an event's own props win
+            for key in st.dimensions.keys.sorted() where props.count < Limits.props && props[key] == nil {
+                props[key] = .string(st.dimensions[key]!)
+            }
+            body["props"] = .object(props)
+        }
         body["ts"] = .int(Int(ts))
         var app = context
         if let (v, b) = version { (app.version, app.build) = (v, b) }

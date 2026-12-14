@@ -4,6 +4,9 @@
 
 - A crash older than 24 hours, sent as of the next launch, waits for the first event and takes its screen like
   `app_install`, instead of opening a visit of its own with `/` as its entry screen.
+- `setDimension(_:value:)`: a custom dimension added as a prop to every later event (`nil` removes it).
+- `webViewURL(_:)`: the URL with the consented visitor id (`adnek_xd`), so a web page in a `WKWebView` continues the
+  visitor.
 
 ## 0.1.0
 

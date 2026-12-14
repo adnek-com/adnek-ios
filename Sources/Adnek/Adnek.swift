@@ -137,6 +137,20 @@ public enum Adnek {
     /// with consent, stored with queued events until they are sent; adnek stores a keyed hash of it, never the id.
     public static func setUserID(_ userID: String?) { with { $0.setUserID(userID) } }
 
+    /// A custom dimension: every event queued after this call carries the prop `key` = `value` (at most 256
+    /// characters) until it is set again, or removed with `nil`. Name the key in adnek under Settings › Custom
+    /// dimensions: scope *action* reports each event's value, scope *visit* the visit's first value. `key`:
+    /// `[A-Za-z0-9_.-]{1,64}`. Held in memory only; an event's own props win over a dimension with the same key, and
+    /// an event carries at most 30 props.
+    public static func setDimension(_ key: String, value: String?) { with { $0.setDimension(key, value: value) } }
+
+    /// `url` for a web page in a web view (`WKWebView`), with the app's visitor id in the parameter `adnek_xd`, so
+    /// the page's adnek tracker continues this visitor (the web tracker's cross-domain hand-off). Only with
+    /// `setConsent(true)`: otherwise, after `setOptOut(true)`, before `start(_:)` or for a URL that is not http(s),
+    /// `url` comes back without the parameter. The id is valid for 2 minutes, so call this right before loading the
+    /// page; the page needs `data-cross-domain` and the visitor's consent there too.
+    public static func webViewURL(_ url: URL) -> URL { tracker?.webViewURL(url) ?? url }
+
     // MARK: Tracking
 
     /// A screen view: a pageview of `app://<appID>/<path>` titled `name`. `path` defaults to `name` as a slug
