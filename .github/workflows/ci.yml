@@ -12,7 +12,7 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: swift --version && xcodebuild -version
       # annotate.sh turns failures into annotations, readable on the check page without log access.
       - name: swift test (macOS)
@@ -37,5 +37,5 @@ jobs:
     runs-on: ubuntu-latest
     container: swift:6.0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: .github/scripts/annotate.sh swift test
