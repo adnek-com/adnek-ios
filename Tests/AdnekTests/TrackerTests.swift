@@ -308,6 +308,36 @@ final class TrackerTests: XCTestCase {
         await t.flush()
         XCTAssertEqual(sent.filter { $0["type"] as? String == "pageview" }.count, 3)
     }
+
+    func testDimensionsGoWithEveryLaterEventUntilCleared() async {
+        let t = launch()
+        t.setDimension("plan", value: " pro ")
+        t.setDimension("bad key", value: "x")
+        t.trackScreen("Home")
+        t.track(Events.event("signup", value: nil, props: ["plan": "trial"])!)
+        t.track(Events.event("many", value: nil, props: Dictionary(uniqueKeysWithValues: (1...30).map { ("k\($0)", "v") }))!)
+        t.setDimension("plan", value: nil)
+        t.trackEvent()
+        await t.flush()
+        let props = sent.map { $0["props"] as? [String: String] }
+        XCTAssertEqual(props[0]?["plan"], "pro", "the install event carries it too")
+        XCTAssertEqual(props[1], ["plan": "pro"])
+        XCTAssertEqual(props[2], ["plan": "trial"], "own props win")
+        XCTAssertNil(props[3]?["plan"], "at most 30 props")
+        XCTAssertNil(props[4], "cleared")
+    }
+
+    func testWebViewURLCarriesTheConsentedIDOnly() {
+        let t = launch()
+        let page = URL(string: "https://shop.example/a?x=a%20b&adnek_xd=old#top")!
+        XCTAssertEqual(t.webViewURL(page).absoluteString, "https://shop.example/a?x=a%20b#top")
+        t.setConsent(true)
+        let seconds = String(Int64(clock.now.timeIntervalSince1970), radix: 36)
+        XCTAssertEqual(t.webViewURL(page).absoluteString, "https://shop.example/a?x=a%20b&adnek_xd=\(t.visitorID).\(seconds)#top")
+        XCTAssertEqual(t.webViewURL(URL(string: "mailto:a@example.com")!).absoluteString, "mailto:a@example.com")
+        t.setOptOut(true)
+        XCTAssertEqual(t.webViewURL(URL(string: "https://shop.example/")!).absoluteString, "https://shop.example/")
+    }
 }
 
 private extension Tracker {
