@@ -186,12 +186,27 @@ final class TrackerTests: XCTestCase {
         Adnek.setConsent(true)
         Adnek.trackEvent("signup", value: 2, props: ["plan": "pro", "yearly": true, "n": 3])
         Adnek.trackOrder(id: "A-1", revenue: 3, items: [AdnekItem(sku: "S", quantity: 1)])
-        Adnek.trackError(NSError(domain: "D", code: 1))
+        Adnek.trackException(NSError(domain: "D", code: 1))
         await Adnek.flush()
         XCTAssertEqual(sent.map { $0["type"] as! String }, ["app_install", "event", "order", "exception"])
         XCTAssertEqual(sent[1]["props"] as? [String: String], ["plan": "pro", "yearly": "true", "n": "3"])
         XCTAssertTrue(Adnek.hasConsent)
         XCTAssertFalse(Adnek.isOptedOut)
+    }
+
+    @available(*, deprecated) // calls the deprecated trackError without a warning
+    func testTrackErrorIsTrackException() async {
+        let t = launch()
+        Adnek.use(t)
+        defer { Adnek.use(nil) }
+        Adnek.trackException(NSError(domain: "A", code: 1), fatal: true)
+        Adnek.trackError(NSError(domain: "B", code: 2), fatal: true)
+        await Adnek.flush()
+        let errors = sent.filter { $0["type"] as? String == "exception" }
+        XCTAssertEqual(errors.map { $0["name"] as? String }, ["A", "B"])
+        XCTAssertEqual(errors.map { $0["props"] as? [String: String] }, [
+            ["message": "code 1", "fatal": "1"], ["message": "code 2", "fatal": "1"],
+        ])
     }
 
     func testFlushAtTwentyEvents() async throws {

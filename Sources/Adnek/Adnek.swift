@@ -215,10 +215,14 @@ public enum Adnek {
     /// call stack of this call (Swift errors carry no stack of their own). E-mail addresses and runs of 7 or more
     /// digits are replaced before the event is queued (not offsets after `+ ` in stack frames). A fatal error is
     /// sent at once. At most 5 errors per type and minute are kept.
-    public static func trackError(_ error: any Error, fatal: Bool = false) {
+    public static func trackException(_ error: any Error, fatal: Bool = false) {
         let stack = Thread.callStackSymbols.drop { $0.contains("5Adnek") } // this SDK's own frames
         send(Events.error(error, fatal: fatal, stack: stack.joined(separator: "\n")))
     }
+
+    /// The 0.1.0 name of `trackException`; sends the same event.
+    @available(*, deprecated, renamed: "trackException")
+    public static func trackError(_ error: any Error, fatal: Bool = false) { trackException(error, fatal: fatal) }
 
     /// Sends queued events now, ignoring a running backoff, and returns when done or failed.
     public static func flush() async { await tracker?.flush() }

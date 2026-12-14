@@ -152,16 +152,15 @@ files are excluded from backups).
 do {
     try await checkout()
 } catch {
-    Adnek.trackError(error)                    // handled; trackError(error, fatal: true) for unrecoverable ones
+    Adnek.trackException(error)                // handled; trackException(error, fatal: true) for unrecoverable ones
 }
 ```
 
 What is sent: the error type (`MyApp.CheckoutError`; for an `NSError` its domain), the description (at most 256
 characters; for an `NSError` only its code, since user info often holds URLs and user data) and the call stack of
-the `trackError` call (Swift errors carry no stack of their own; it is symbolicated only in builds with symbols).
+the `trackException` call (Swift errors carry no stack of their own; it is symbolicated only in builds with symbols).
 E-mail addresses and runs of 7 or more digits are replaced before the event is queued; the server scrubs again.
-The other adnek SDKs call this method `trackException`; it is `trackError` here because Swift errors are `Error`
-values, not exceptions. It sends the same event.
+`trackError`, the name in 0.1.0, still works but is deprecated; it sends the same event.
 
 ### Crash capture
 
@@ -244,7 +243,7 @@ Answers for the App Store Connect privacy questionnaire ("nutrition label"), for
 | Data type | Collected when | Linked to the user | Tracking | Purpose |
 |---|---|---|---|---|
 | Usage Data › Product Interaction | always | No (Yes with a user id) | No | Analytics |
-| Diagnostics › Crash Data | `captureCrashes` or `trackError` | No (Yes with a user id) | No | Analytics (App Functionality if you use it to fix bugs) |
+| Diagnostics › Crash Data | `captureCrashes` or `trackException` | No (Yes with a user id) | No | Analytics (App Functionality if you use it to fix bugs) |
 | Identifiers › Device ID | only after `setConsent(true)` (random install id) | No (Yes with a user id) | No | Analytics |
 | Identifiers › User ID | only if you call `setUserID` (sent with consent) | Yes | No | Analytics |
 | Purchases › Purchase History | only if you use `trackOrder` / `trackCartUpdate` | No (Yes with a user id) | No | Analytics |

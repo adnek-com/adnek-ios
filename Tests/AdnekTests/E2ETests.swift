@@ -72,7 +72,7 @@ final class E2ETests: XCTestCase {
         return try JSONDecoder().decode([QueuedEvent].self, from: data)
     }
 
-    func checkout() { Adnek.trackError(CheckoutError()) }
+    func checkout() { Adnek.trackException(CheckoutError()) }
 
     @MainActor
     func testAppAgainstServer() async throws {
