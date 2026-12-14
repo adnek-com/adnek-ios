@@ -327,6 +327,15 @@ final class TrackerTests: XCTestCase {
         XCTAssertNil(props[4], "cleared")
     }
 
+    func testEveryEventCarriesTheNetworkTypeOfItsTime() async {
+        let t = launch()
+        t.trackEvent() // unknown yet: left out
+        t.networkType.withLock { $0 = "cellular" }
+        t.trackEvent()
+        await t.flush()
+        XCTAssertEqual(sent.map { ($0["app"] as? [String: Any])?["network_type"] as? String }, [nil, nil, "cellular"])
+    }
+
     func testWebViewURLCarriesTheConsentedIDOnly() {
         let t = launch()
         let page = URL(string: "https://shop.example/a?x=a%20b&adnek_xd=old#top")!

@@ -7,6 +7,8 @@
 - `setDimension(_:value:)`: a custom dimension added as a prop to every later event (`nil` removes it).
 - `webViewURL(_:)`: the URL with the consented visitor id (`adnek_xd`), so a web page in a `WKWebView` continues the
   visitor.
+- Every event carries the network type in `app.network_type` (`wifi`, `cellular`, `ethernet`, `other`, `offline`),
+  from `NWPathMonitor` (reported by adnek with its `network_type` dimension; older servers ignore it).
 
 ## 0.1.0
 

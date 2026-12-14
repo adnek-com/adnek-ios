@@ -53,6 +53,11 @@ enum Lifecycle {
         monitor.pathUpdateHandler = { path in
             _ = monitor // keeps the monitor alive for the life of the process
             let online = path.status == .satisfied
+            let type = !online ? "offline"
+                : path.usesInterfaceType(.wifi) ? "wifi"
+                : path.usesInterfaceType(.cellular) ? "cellular"
+                : path.usesInterfaceType(.wiredEthernet) ? "ethernet" : "other"
+            tracker.networkType.withLock { $0 = type }
             let reconnected = wasOffline.withLock { offline -> Bool in
                 defer { offline = !online }
                 return offline && online

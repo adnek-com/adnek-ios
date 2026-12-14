@@ -57,6 +57,8 @@ final class Tracker: @unchecked Sendable {
     private let log: Log
     private let now: @Sendable () -> Date
     private let state: Locked<State>
+    /// The connection now (`wifi`, `cellular`, `ethernet`, `other`, `offline`), "" until known; set by `Lifecycle`.
+    let networkType = Locked("")
 
     init(
         siteID: Int, eventURL: URL, context: AppContext, storage: Storage, transport: Transport = URLSessionTransport(),
@@ -313,7 +315,10 @@ final class Tracker: @unchecked Sendable {
         body["ts"] = .int(Int(ts))
         var app = context
         if let (v, b) = version { (app.version, app.build) = (v, b) }
-        body["app"] = .object(app.app)
+        var appFields = app.app
+        let network = networkType.withLock { $0 }
+        if !network.isEmpty { appFields["network_type"] = .string(network) }
+        body["app"] = .object(appFields)
         if !context.screen.isEmpty { body["screen"] = .string(context.screen) }
         if !context.lang.isEmpty { body["lang"] = .string(context.lang) }
         let installID = st.persisted.installID
