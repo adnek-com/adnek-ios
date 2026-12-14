@@ -37,6 +37,9 @@ final class Tracker: @unchecked Sendable {
         var campaign: String?
         /// app_install / app_update of this launch, waiting for the first event (see `releaseLaunch`).
         var launch: Launch?
+        /// A crash of an earlier launch too old for the collector, sent as of this launch: like `launch`, it waits
+        /// for the first event. `version`: app version and build of the crashed launch.
+        var staleCrash: (draft: Draft, version: (String, String)?)?
         var lastScreen: (url: String, ts: Int64)?
         var exceptions: (minute: Int64, counts: [String: Int]) = (0, [:])
     }
@@ -108,14 +111,17 @@ final class Tracker: @unchecked Sendable {
             store.clear()
         } else if let crash {
             var draft = Events.exception(type: crash.type, message: crash.message, stack: crash.stack, fatal: true)
-            var ts = crash.ts
-            if ts < launchTS - EventStore.maxAge, case .object(var props)? = draft.fields["props"] {
-                // Too old for the collector: sent as of this launch, with the time of the crash.
-                props["crashed_at"] = .string(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(ts) / 1000)))
+            let version = crash.version.isEmpty ? nil : (crash.version, crash.build)
+            if crash.ts < launchTS - EventStore.maxAge, case .object(var props)? = draft.fields["props"] {
+                // Too old for the collector: sent as of this launch, with the time of the crash, once the first
+                // event gives it a screen (not a visit of its own at `app://<app id>/`).
+                // ponytail: held in memory only; lost if this launch crashes again before any event or send.
+                props["crashed_at"] = .string(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(crash.ts) / 1000)))
                 draft.fields["props"] = .object(props)
-                ts = launchTS
+                st.staleCrash = (draft, version)
+            } else {
+                enqueue([event(draft, ts: crash.ts, st: &st, version: version)])
             }
-            enqueue([event(draft, ts: ts, st: &st, version: crash.version.isEmpty ? nil : (crash.version, crash.build))])
         }
         switch st.persisted.version {
         case nil:
@@ -171,6 +177,7 @@ final class Tracker: @unchecked Sendable {
             if optOut {
                 if st.launch != nil { st.persisted.version = context.version }
                 st.launch = nil
+                st.staleCrash = nil
                 store.clear()
             }
         }
@@ -256,16 +263,23 @@ final class Tracker: @unchecked Sendable {
     /// Queues app_install / app_update of this launch, then stores the new version. It waits for the first event and
     /// takes its URL (with a deep link's campaign), so the install shares the visit, entry screen and campaign of the
     /// first screen instead of opening a visit of its own at `app://<app id>/`. Without an event it goes out with the
-    /// next send.
+    /// next send. A stale crash (`staleCrash`) is held and released the same way.
     private func releaseLaunch(url: JSON?, st: inout State) {
-        guard let l = st.launch, !st.persisted.optOut else { return }
-        st.launch = nil
-        var draft = Draft(type: l.type, fields: l.fields)
-        if let url { draft.fields["url"] = url }
-        enqueue([event(draft, ts: l.ts, st: &st)])
-        store.persistNow()
-        st.persisted.version = context.version
-        save(st)
+        guard !st.persisted.optOut else { return }
+        if let l = st.launch {
+            st.launch = nil
+            var draft = Draft(type: l.type, fields: l.fields)
+            if let url { draft.fields["url"] = url }
+            enqueue([event(draft, ts: l.ts, st: &st)])
+            store.persistNow()
+            st.persisted.version = context.version
+            save(st)
+        }
+        if var crash = st.staleCrash {
+            st.staleCrash = nil
+            if let url { crash.draft.fields["url"] = url }
+            enqueue([event(crash.draft, ts: launchTS, st: &st, version: crash.version)])
+        }
     }
 
     /// `version`: app version and build of an earlier launch (a crash), instead of this launch's.

@@ -270,18 +270,25 @@ final class TrackerTests: XCTestCase {
         XCTAssertEqual(names, Array(repeating: "D", count: 5) + ["E", "D"])
     }
 
-    func testStaleCrashIsSentAsOfThisLaunchWithItsVersion() async throws {
+    func testStaleCrashWaitsForTheFirstScreenAndIsSentAsOfThisLaunchWithItsVersion() async throws {
         let crashTS = clock.ms / 1000 - 3 * 24 * 3600
         try "type SIGABRT\nts \(crashTS)\nversion 0.9\nbuild 3\nstack\n0 Shop 0x1\n"
             .write(to: dir.appendingPathComponent("crash.txt"), atomically: true, encoding: .utf8)
+        let launchMS = clock.ms
         let t = launch()
+        XCTAssertEqual(t.store.count, 0, "held like the install, not queued at app://<app id>/")
+        clock.advance(5)
+        t.trackScreen("Home")
         await t.flush()
-        let crash = try XCTUnwrap(sent.first { $0["type"] as? String == "exception" })
-        XCTAssertEqual(crash["ts"] as? Int, Int(clock.ms) - 1, "the launch time (the request moved the clock)")
+        XCTAssertEqual(sent.map { $0["type"] as! String }, ["app_install", "exception", "pageview"])
+        let crash = sent[1]
+        XCTAssertEqual(crash["url"] as? String, "app://com.example.shop/home", "the first screen is the entry screen")
+        XCTAssertEqual(crash["ts"] as? Int, Int(launchMS), "the launch time")
         let props = try XCTUnwrap(crash["props"] as? [String: String])
         XCTAssertEqual(props["crashed_at"], ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(crashTS))))
         XCTAssertEqual((crash["app"] as? [String: String])?["version"], "0.9", "the version that crashed")
         XCTAssertEqual((crash["app"] as? [String: String])?["build"], "3")
+        XCTAssertEqual((sent[2]["app"] as? [String: String])?["version"], "1.0", "only the crash has it")
     }
 
     func testInstallIsNotLostWhenTheLaunchEndsBeforeItIsQueued() async {

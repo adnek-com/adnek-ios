@@ -167,7 +167,8 @@ Limits, by design or by what an in-process reporter can do:
 - A stack overflow is reported on the main thread only (the handler needs an alternate signal stack, which is set
   up for the thread that calls `start`); on other threads it ends the process unreported.
 - A crash is sent with the app version of the crashed launch. One more than 24 hours old when the app is next
-  launched (older events are rejected) is sent as of that launch, with the crash time in the `crashed_at` property.
+  launched (older events are rejected) is sent as of that launch, with the crash time in the `crashed_at` property;
+  like `app_install` it waits for the launch's first event and takes its screen.
 - Out-of-memory kills, watchdog terminations and `SIGKILL` cannot be caught. A debugger catches crashes first, so
   test crash capture without Xcode attached.
 - In cookieless mode the crash is sent with the next launch's visitor id (the per-launch id is never stored), so it

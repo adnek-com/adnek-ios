@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- A crash older than 24 hours, sent as of the next launch, waits for the first event and takes its screen like
+  `app_install`, instead of opening a visit of its own with `/` as its entry screen.
+
 ## 0.1.0
 
 First release (wire protocol v1). iOS 15+, macOS 12+, Swift Package Manager, no dependencies.
